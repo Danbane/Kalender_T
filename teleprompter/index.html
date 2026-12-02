@@ -119,16 +119,12 @@
     <div class="row">
       <label style="min-width:220px"><span>Sprache</span>
         <select id="lang">
-          <option value="de-DE">Deutsch (Deutschland)</option>
-          <option value="de-AT">Deutsch (Österreich)</option>
-          <option value="de-CH">Deutsch (Schweiz)</option>
-          <option value="en-US">Englisch (USA)</option>
-          <option value="en-GB">Englisch (UK)</option>
-          <option value="fr-FR">Französisch</option>
-          <option value="it-IT">Italienisch</option>
-          <option value="es-ES">Spanisch</option>
+          <option value="auto">Automatisch (am Text erkennen)</option>
+          <option value="de-DE">Deutsch</option>
+          <option value="en-US">Englisch</option>
         </select>
       </label>
+      <span class="meta" id="langDetected"></span>
     </div>
     <p class="hint" id="voiceHint"></p>
   </section>
@@ -182,7 +178,7 @@
   const STORE_TEXT = "teleprompter.text", STORE_SET = "teleprompter.settings";
   const DEFAULTS = { speed: 60, size: 64, width: 80, line: 1.4, markerPos: 33, cd: 3,
     fg: "#ffffff", bg: "#000000", mirrorH: false, mirrorV: false, showMarker: true, align: false,
-    voice: false, lang: "de-DE" };
+    voice: false, lang: "auto" };
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const SAMPLE = "Willkommen beim Teleprompter!\n\nFüge hier deinen eigenen Text ein. Mit der Leertaste startest und pausierst du das Scrollen, mit den Pfeiltasten nach oben und unten änderst du das Tempo.\n\nDie gelbe Leselinie zeigt dir, wo du gerade lesen solltest. Für Spiegelglas-Aufbauten kannst du den Text horizontal spiegeln.\n\nViel Erfolg bei deiner Aufnahme!";
 
@@ -220,8 +216,9 @@
     $(k).checked = s[k];
     $(k).addEventListener("change", e => { s[k] = e.target.checked; saveSettings(); applyStyle(); });
   }
+  if (!["auto", "de-DE", "en-US"].includes(s.lang)) s.lang = "auto";
   $("lang").value = s.lang;
-  $("lang").addEventListener("change", e => { s.lang = e.target.value; saveSettings(); });
+  $("lang").addEventListener("change", e => { s.lang = e.target.value; saveSettings(); showLang(); });
   const hint = $("voiceHint");
   if (SR) {
     hint.textContent = "Beim Start fragt der Browser nach dem Mikrofon. Leertaste startet / pausiert das Zuhören. " +
@@ -237,7 +234,23 @@
     for (const k of checks) $(k).checked = s[k];
   };
 
+  // Deutsch oder Englisch anhand häufiger Wörter erkennen
+  const STOP_DE = new Set("der die das und ist nicht ich du wir sie es ein eine einen mit zu auf für den dem von sich auch noch wie wenn aber oder hier mein dein ihr sind".split(" "));
+  const STOP_EN = new Set("the and is are to of you it that with for this was not in on be have we they my your our what if but or here will can".split(" "));
+  function detectLang(t) {
+    let de = 0, en = 0;
+    for (const w of t.toLowerCase().match(/[a-zäöüß']+/g) || []) { if (STOP_DE.has(w)) de++; if (STOP_EN.has(w)) en++; }
+    if (/[äöüß]/i.test(t)) de += 2;
+    return en > de ? "en-US" : "de-DE";
+  }
+  const recLang = () => s.lang === "auto" ? detectLang(text.value) : s.lang;
+  function showLang() {
+    $("langDetected").textContent = s.lang === "auto"
+      ? "Erkannt: " + (recLang() === "en-US" ? "Englisch" : "Deutsch") : "";
+  }
+
   const updateMeta = () => {
+    showLang();
     const words = (text.value.match(/\S+/g) || []).length;
     const mins = words / 140; // ~140 Wörter/Minute Sprechtempo
     $("meta").textContent = `${words} Wörter · ca. ${fmt(mins * 60)} Sprechzeit`;
@@ -334,7 +347,7 @@
 
   function startRecognition() {
     rec = new SR();
-    rec.lang = s.lang; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.lang = recLang(); rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
     rec.onstart = () => setMic("hört zu");
     rec.onresult = e => {
       let t = "";
