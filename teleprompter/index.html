@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teleprompter BSS v1.5</title>
+<title>Teleprompter BSS v1.6</title>
 <style>
   :root {
     --bg: #f4f4f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70;
@@ -81,7 +81,7 @@
 <body>
 
 <main id="editor">
-  <h1>Teleprompter BSS <small style="font-size:13px;font-weight:400;color:var(--muted)">Version 1.5</small></h1>
+  <h1>Teleprompter BSS <small style="font-size:13px;font-weight:400;color:var(--muted)">Version 1.6</small></h1>
   <p class="sub">Text eingeben, Einstellungen wählen, starten. Alles bleibt lokal in deinem Browser gespeichert.</p>
 
   <section class="card">
@@ -125,6 +125,19 @@
         </select>
       </label>
       <span class="meta" id="langDetected"></span>
+    </div>
+    <div class="row">
+      <label style="min-width:260px; flex:1"><span>Mikrofon / Audioquelle</span>
+        <select id="micSel"><option value="">Standard (Systemeinstellung)</option></select>
+      </label>
+      <button id="micScan" type="button">Quellen suchen</button>
+      <button id="micTest" type="button">Pegel testen</button>
+    </div>
+    <div class="row" id="meterRow" style="display:none">
+      <div style="flex:1; height:10px; border-radius:5px; background:var(--bg); border:1px solid var(--border); overflow:hidden">
+        <div id="meter" style="height:100%; width:0; background:#2ecc71; transition:width .05s"></div>
+      </div>
+      <span class="meta" id="meterTxt" style="margin-left:0"></span>
     </div>
     <p class="hint" id="voiceHint"></p>
   </section>
@@ -183,7 +196,7 @@
   const STORE_TEXT = "teleprompter.text", STORE_SET = "teleprompter.settings";
   const DEFAULTS = { speed: 60, size: 64, width: 80, line: 1.4, markerPos: 33, cd: 3,
     fg: "#ffffff", bg: "#000000", mirrorH: false, mirrorV: false, showMarker: true, align: false,
-    voice: false, lang: "auto" };
+    voice: false, lang: "auto", micId: "", micLabel: "" };
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const SAMPLE = "Willkommen beim Teleprompter!\n\nFüge hier deinen eigenen Text ein. Mit der Leertaste startest und pausierst du das Scrollen, mit den Pfeiltasten nach oben und unten änderst du das Tempo.\n\nDie gelbe Leselinie zeigt dir, wo du gerade lesen solltest. Für Spiegelglas-Aufbauten kannst du den Text horizontal spiegeln.\n\nViel Erfolg bei deiner Aufnahme!";
 
@@ -227,7 +240,8 @@
   const hint = $("voiceHint");
   if (SR) {
     hint.textContent = "Beim Start fragt der Browser nach dem Mikrofon. Leertaste startet / pausiert das Zuhören. " +
-      "Hinweis: In Chrome und Edge wird das Audio zur Erkennung an den Server des Browserherstellers geschickt.";
+      "Hinweis: In Chrome und Edge wird das Audio zur Erkennung an den Server des Browserherstellers geschickt. " +
+      "Die Auswahl der Audioquelle klappt in aktuellem Chrome/Edge; Safari und ältere Versionen nehmen immer das Standard-Mikrofon des Systems (Mac: Systemeinstellungen → Ton → Eingabe).";
   } else {
     hint.textContent = "Dieser Browser unterstützt keine Spracherkennung. Bitte Chrome, Edge oder Safari verwenden (Firefox geht nicht).";
     hint.classList.add("warn");
@@ -248,6 +262,73 @@
     if (/[äöüß]/i.test(t)) de += 2;
     return en > de ? "en-US" : "de-DE";
   }
+  // ---------- Audioquelle wählen ----------
+  const md = navigator.mediaDevices;
+  const micSel = $("micSel");
+  async function listMics(askPermission) {
+    if (!md?.enumerateDevices) { toastEditor("Dieser Browser erlaubt keine Auswahl der Audioquelle"); return; }
+    if (askPermission) {
+      try { (await md.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); }
+      catch { toastEditor("Mikrofon-Zugriff wurde nicht erlaubt"); return; }
+    }
+    const devs = (await md.enumerateDevices()).filter(d => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default" && d.deviceId !== "communications");
+    micSel.innerHTML = '<option value="">Standard (Systemeinstellung)</option>' +
+      devs.map((d, i) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || "Audioquelle " + (i + 1))}</option>`).join("");
+    // gespeicherte Quelle wiederfinden (per ID, sonst per Name)
+    let pick = devs.find(d => d.deviceId === s.micId) || (s.micLabel && devs.find(d => d.label === s.micLabel));
+    if (pick) { micSel.value = pick.deviceId; s.micId = pick.deviceId; }
+    else if (s.micId && s.micLabel) {
+      micSel.insertAdjacentHTML("beforeend", `<option value="${escapeHtml(s.micId)}">${escapeHtml(s.micLabel)} (gespeichert)</option>`);
+      micSel.value = s.micId;
+    }
+  }
+  function toastEditor(msg) { hint.textContent = msg; hint.classList.add("warn"); }
+  micSel.addEventListener("change", () => {
+    s.micId = micSel.value;
+    s.micLabel = micSel.value ? micSel.selectedOptions[0].textContent.replace(/ \(gespeichert\)$/, "") : "";
+    saveSettings();
+    if (meterStream) { stopMeter(); startMeter(); }
+  });
+  $("micScan").onclick = () => listMics(true);
+  md?.addEventListener?.("devicechange", () => listMics(false));
+  listMics(false);
+
+  function micConstraints() {
+    // Bei externer Quelle (Mischpult) keine Telefon-Filter, damit das Signal sauber bleibt
+    return s.micId
+      ? { audio: { deviceId: { exact: s.micId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } }
+      : { audio: true };
+  }
+
+  // Pegelanzeige zum Testen der Quelle
+  let meterStream = null, meterCtx = null, meterRaf = 0;
+  async function startMeter() {
+    try { meterStream = await md.getUserMedia(micConstraints()); }
+    catch { toastEditor("Diese Audioquelle konnte nicht geöffnet werden"); return; }
+    meterCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const an = meterCtx.createAnalyser(); an.fftSize = 1024;
+    meterCtx.createMediaStreamSource(meterStream).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    $("meterRow").style.display = ""; $("micTest").textContent = "Test beenden";
+    $("meterTxt").textContent = meterStream.getAudioTracks()[0]?.label || "";
+    (function loop() {
+      an.getFloatTimeDomainData(buf);
+      let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v));
+      const db = 20 * Math.log10(peak || 1e-6);                   // -60 dB … 0 dB
+      const pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
+      $("meter").style.width = pct + "%";
+      $("meter").style.background = db > -3 ? "#e74c3c" : db > -12 ? "#f1c40f" : "#2ecc71";
+      meterRaf = requestAnimationFrame(loop);
+    })();
+  }
+  function stopMeter() {
+    cancelAnimationFrame(meterRaf);
+    meterStream?.getTracks().forEach(t => t.stop()); meterStream = null;
+    meterCtx?.close(); meterCtx = null;
+    $("meterRow").style.display = "none"; $("micTest").textContent = "Pegel testen";
+  }
+  $("micTest").onclick = () => meterStream ? stopMeter() : startMeter();
+
   const recLang = () => s.lang === "auto" ? detectLang(text.value) : s.lang;
   function showLang() {
     $("langDetected").textContent = s.lang === "auto"
@@ -386,13 +467,33 @@
       else if (e.error !== "no-speech" && e.error !== "aborted") setMic("Fehler: " + e.error);
     };
     // Browser beenden die Erkennung nach Pausen selbst – dann neu starten
-    rec.onend = () => { if (playing && s.voice) setTimeout(() => { if (playing && rec) try { rec.start(); } catch {} }, 200); };
-    try { rec.start(); } catch { setMic("Start fehlgeschlagen"); }
+    rec.onend = () => { if (playing && s.voice) setTimeout(() => { if (playing && rec) beginListening(); }, 200); };
+    const myRec = rec;
+    openRecTrack().then(() => { if (rec === myRec) beginListening(); });
+  }
+  // Gewählte Audioquelle (z. B. Mischpult) an die Spracherkennung übergeben – Chrome/Edge können das
+  let recStream = null, recTrack = null;
+  async function openRecTrack() {
+    if (!s.micId || !md?.getUserMedia) return;
+    if (meterStream) stopMeter();
+    try {
+      recStream = await md.getUserMedia(micConstraints());
+      recTrack = recStream.getAudioTracks()[0] || null;
+    } catch { toast("Gewählte Audioquelle nicht verfügbar – nutze Standard-Mikrofon"); }
+  }
+  function beginListening() {
+    try {
+      if (recTrack && recTrack.readyState === "live") rec.start(recTrack); else rec.start();
+    } catch (e) {
+      // Browser ohne Quellen-Unterstützung: auf Standard-Mikrofon ausweichen
+      if (recTrack) { try { rec.start(); toast("Browser nutzt das Standard-Mikrofon"); recTrack = null; return; } catch {} }
+      setMic("Start fehlgeschlagen");
+    }
   }
   function stopRecognition() {
-    if (!rec) return;
-    rec.onend = null; try { rec.abort(); } catch {}
-    rec = null; setMic("");
+    if (rec) { rec.onend = null; try { rec.abort(); } catch {} rec = null; }
+    recStream?.getTracks().forEach(t => t.stop()); recStream = null; recTrack = null;
+    setMic("");
   }
   function setMic(t) { micState = t; updateHud(); }
 
@@ -556,7 +657,7 @@
     else prompter.requestFullscreen?.().catch(() => toast("Vollbild nicht verfügbar"));
   }
 
-  $("startBtn").onclick = open;
+  $("startBtn").onclick = () => { if (meterStream) stopMeter(); open(); };
   $("hudPlay").onclick = e => { e.stopPropagation(); toggle(); };
   $("hudSlower").onclick = e => { e.stopPropagation(); setSpeed(s.speed - 10); };
   $("hudFaster").onclick = e => { e.stopPropagation(); setSpeed(s.speed + 10); };
