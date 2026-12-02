@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teleprompter BSS v1.7</title>
+<title>Teleprompter BSS v1.8</title>
 <style>
   :root {
     --bg: #f4f4f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70;
@@ -81,7 +81,7 @@
 <body>
 
 <main id="editor">
-  <h1>Teleprompter BSS <small style="font-size:13px;font-weight:400;color:var(--muted)">Version 1.7</small></h1>
+  <h1>Teleprompter BSS <small style="font-size:13px;font-weight:400;color:var(--muted)">Version 1.8</small></h1>
   <p class="sub">Text eingeben, Einstellungen wählen, starten. Alles bleibt lokal in deinem Browser gespeichert.</p>
 
   <section class="card">
@@ -578,19 +578,23 @@
     return `${m}:${String(r).padStart(2, "0")}`;
   }
 
+  // Nur ändern, wenn sich wirklich etwas ändert: Wird die Beschriftung eines Knopfes zwischen
+  // Drücken und Loslassen neu geschrieben, verwirft der Browser den Klick.
+  const setText = (id, t) => { const el = $(id); if (el.textContent !== t) el.textContent = t; };
+  const setShown = (id, on) => { const el = $(id), d = on ? "" : "none"; if (el.style.display !== d) el.style.display = d; };
   function updateHud() {
-    $("hudPlay").textContent = playing ? "❚❚" : "▶";
-    $("hudPlay").style.display = s.voice ? "none" : "";   // im Sprachmodus übernimmt der 🎤-Knopf
-    $("hudMode").textContent = s.voice ? "Modus: Stimme" : "Modus: Manuell";
-    $("hudMarker").textContent = s.showMarker ? "Leselinie: an" : "Leselinie: aus";
-    for (const id of ["hudSlower", "hudSpeed", "hudFaster"]) $(id).style.display = s.voice ? "none" : "";
-    $("hudMic").style.display = s.voice ? "" : "none";
-    $("hudMic").textContent = "🎤 " + (playing ? (micState || "startet …") : "aus");
-    $("hudMic").classList.toggle("on", playing);
-    $("hudSpeed").textContent = `${s.speed} px/s`;
-    $("hudTime").textContent = s.voice
+    setText("hudPlay", playing ? "❚❚" : "▶");
+    setShown("hudPlay", !s.voice);                       // im Sprachmodus übernimmt der 🎤-Knopf
+    setText("hudMode", s.voice ? "Modus: Stimme" : "Modus: Manuell");
+    setText("hudMarker", s.showMarker ? "Leselinie: an" : "Leselinie: aus");
+    for (const id of ["hudSlower", "hudSpeed", "hudFaster"]) setShown(id, !s.voice);
+    setShown("hudMic", s.voice);
+    setText("hudMic", "🎤 " + (playing ? (micState || "startet …") : "aus"));
+    if ($("hudMic").classList.contains("on") !== playing) $("hudMic").classList.toggle("on", playing);
+    setText("hudSpeed", `${s.speed} px/s`);
+    setText("hudTime", s.voice
       ? `Wort ${Math.min(cur, words.length)} / ${words.length}`
-      : "Rest " + fmt((maxPos - pos) / Math.max(1, s.speed));
+      : "Rest " + fmt((maxPos - pos) / Math.max(1, s.speed)));
   }
 
   function tick(t) {
@@ -717,6 +721,18 @@
   $("hudFull").onclick = e => { e.stopPropagation(); fullscreen(); };
   $("hudExit").onclick = e => { e.stopPropagation(); close(); };
   $("hud").addEventListener("click", e => e.stopPropagation());
+  // Knöpfe der Leiste reagieren schon beim Herunterdrücken (Maus, Trackpad, Finger) –
+  // so geht kein Klick verloren, auch wenn sich der Text bewegt oder der Finger leicht verrutscht.
+  for (const btn of $("hud").querySelectorAll("button")) {
+    const handler = btn.onclick; if (!handler) continue;
+    btn.onclick = null;
+    btn.addEventListener("pointerdown", e => {
+      if (e.button > 0) return;            // nur linke Maustaste / Finger
+      e.preventDefault(); e.stopPropagation();
+      handler.call(btn, e); showUi();
+    });
+  }
+  for (const ev of ["touchstart", "touchmove", "touchend"]) $("hud").addEventListener(ev, e => e.stopPropagation(), { passive: true });
 
   prompter.addEventListener("mousemove", showUi);
   prompter.addEventListener("click", () => { toggle(); showUi(); });
