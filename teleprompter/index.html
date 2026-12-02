@@ -51,6 +51,12 @@
   #scroller { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
   #content { margin: 0 auto; white-space: pre-wrap; word-wrap: break-word; font-weight: 600; }
   #content p { margin: 0 0 .6em; }
+  #content .w { transition: opacity .3s; }
+  #content .w.done { opacity: .4; }
+  select { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+  .hint.warn { color: #c0392b; }
+  #hudMic.on { color: #ff5c5c; }
   #marker { position: absolute; left: 0; right: 0; pointer-events: none; background: var(--marker);
     border-top: 2px solid rgba(255,210,0,.6); border-bottom: 2px solid rgba(255,210,0,.6); }
   #marker::before, #marker::after { content: ""; position: absolute; top: 50%; transform: translateY(-50%);
@@ -108,6 +114,25 @@
     </div>
   </section>
 
+  <section class="card">
+    <label class="check"><input id="voice" type="checkbox"> <span><b>Sprachsteuerung:</b> Der Text scrollt automatisch mit, während du sprichst</span></label>
+    <div class="row">
+      <label style="min-width:220px"><span>Sprache</span>
+        <select id="lang">
+          <option value="de-DE">Deutsch (Deutschland)</option>
+          <option value="de-AT">Deutsch (Österreich)</option>
+          <option value="de-CH">Deutsch (Schweiz)</option>
+          <option value="en-US">Englisch (USA)</option>
+          <option value="en-GB">Englisch (UK)</option>
+          <option value="fr-FR">Französisch</option>
+          <option value="it-IT">Italienisch</option>
+          <option value="es-ES">Spanisch</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint" id="voiceHint"></p>
+  </section>
+
   <div class="row" style="margin-bottom:16px">
     <button id="startBtn" class="primary" type="button">▶ Teleprompter starten</button>
     <button id="resetBtn" type="button">Einstellungen zurücksetzen</button>
@@ -116,7 +141,7 @@
   <section class="card">
     <div class="keys">
       <div><kbd>Leertaste</kbd> Start / Pause</div>
-      <div><kbd>↑</kbd> <kbd>↓</kbd> Tempo ändern</div>
+      <div><kbd>↑</kbd> <kbd>↓</kbd> Tempo ändern (bei Sprachsteuerung: Stelle korrigieren)</div>
       <div><kbd>←</kbd> <kbd>→</kbd> Ein Stück zurück / vor</div>
       <div><kbd>Bild↑</kbd> <kbd>Bild↓</kbd> Seite zurück / vor</div>
       <div><kbd>+</kbd> <kbd>−</kbd> Schriftgröße</div>
@@ -140,6 +165,7 @@
     <button id="hudPlay" type="button">▶</button>
     <button id="hudSlower" type="button">−</button>
     <span class="stat" id="hudSpeed"></span>
+    <span class="stat" id="hudMic"></span>
     <button id="hudFaster" type="button">+</button>
     <span class="stat" id="hudTime"></span>
     <button id="hudMirror" type="button">⇋</button>
@@ -155,7 +181,9 @@
   const $ = id => document.getElementById(id);
   const STORE_TEXT = "teleprompter.text", STORE_SET = "teleprompter.settings";
   const DEFAULTS = { speed: 60, size: 64, width: 80, line: 1.4, markerPos: 33, cd: 3,
-    fg: "#ffffff", bg: "#000000", mirrorH: false, mirrorV: false, showMarker: true, align: false };
+    fg: "#ffffff", bg: "#000000", mirrorH: false, mirrorV: false, showMarker: true, align: false,
+    voice: false, lang: "de-DE" };
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const SAMPLE = "Willkommen beim Teleprompter!\n\nFüge hier deinen eigenen Text ein. Mit der Leertaste startest und pausierst du das Scrollen, mit den Pfeiltasten nach oben und unten änderst du das Tempo.\n\nDie gelbe Leselinie zeigt dir, wo du gerade lesen solltest. Für Spiegelglas-Aufbauten kannst du den Text horizontal spiegeln.\n\nViel Erfolg bei deiner Aufnahme!";
 
   const store = {
@@ -174,7 +202,7 @@
     speed: v => `${v} px/s`, size: v => `${v} px`, width: v => `${v} %`,
     line: v => Number(v).toFixed(2), markerPos: v => `${v} %`, cd: v => v == 0 ? "aus" : `${v} s`
   };
-  const checks = ["mirrorH", "mirrorV", "showMarker", "align"];
+  const checks = ["mirrorH", "mirrorV", "showMarker", "align", "voice"];
   const saveSettings = () => store.set(STORE_SET, JSON.stringify(s));
 
   for (const k of Object.keys(ranges)) {
@@ -192,7 +220,18 @@
     $(k).checked = s[k];
     $(k).addEventListener("change", e => { s[k] = e.target.checked; saveSettings(); applyStyle(); });
   }
+  $("lang").value = s.lang;
+  $("lang").addEventListener("change", e => { s.lang = e.target.value; saveSettings(); });
+  const hint = $("voiceHint");
+  if (SR) {
+    hint.textContent = "Beim Start fragt der Browser nach dem Mikrofon. Leertaste startet / pausiert das Zuhören. " +
+      "Hinweis: In Chrome und Edge wird das Audio zur Erkennung an den Server des Browserherstellers geschickt.";
+  } else {
+    hint.textContent = "Dieser Browser unterstützt keine Spracherkennung. Bitte Chrome, Edge oder Safari verwenden (Firefox geht nicht).";
+    hint.classList.add("warn");
+  }
   const syncControls = () => {
+    $("lang").value = s.lang;
     for (const k of Object.keys(ranges)) { $(k).value = s[k]; $(k + "Val").textContent = ranges[k](s[k]); }
     for (const k of ["fg", "bg"]) $(k).value = s[k];
     for (const k of checks) $(k).checked = s[k];
@@ -222,6 +261,101 @@
   // ---------- Prompter ----------
   const prompter = $("prompter"), stage = $("stage"), scroller = $("scroller"), content = $("content"), marker = $("marker");
   let pos = 0, playing = false, lastT = 0, raf = 0, maxPos = 0, cdTimer = 0, uiTimer = 0, toastTimer = 0;
+  // Sprachsteuerung
+  let words = [], cur = 0, targetPos = 0, rec = null, micState = "";
+
+  // ---------- Sprachabgleich ----------
+  const norm = w => w.toLowerCase().replace(/ß/g, "ss").normalize("NFD")
+    .replace(/[̀-ͯ]/g, "").replace(/[^\p{L}\p{N}]/gu, "");
+
+  function editDist1(a, b) {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, e = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++e > 1) return false;
+      if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+    }
+    return e + (a.length - i) + (b.length - j) <= 1;
+  }
+  function similar(a, b) {
+    if (a === b) return true;
+    if (Math.min(a.length, b.length) < 4) return false;
+    return a.startsWith(b) || b.startsWith(a) || editDist1(a, b);
+  }
+  // Wie gut passen die zuletzt gesprochenen Wörter, wenn Skriptwort j das zuletzt gesprochene ist?
+  function scoreAt(j, said) {
+    let i = j, score = 0;
+    for (let r = said.length - 1; r >= 0 && i >= 0; r--) {
+      if (similar(said[r], words[i].n)) { score++; i--; }
+      else if (i > 0 && similar(said[r], words[i - 1].n)) { score++; i -= 2; } // Wort im Skript übersprungen
+      else if (r > 0 && similar(said[r - 1], words[i].n)) { continue; }       // zusätzliches Wort gesprochen
+      else i--;
+    }
+    return score;
+  }
+  function follow(transcript) {
+    const said = transcript.split(/\s+/).map(norm).filter(Boolean).slice(-6);
+    if (!said.length || !words.length) return;
+    let best = -1, bestScore = 0, bestDist = Infinity;
+    const from = Math.max(0, cur - 6), to = Math.min(words.length - 1, cur + 40);
+    for (let j = from; j <= to; j++) {
+      const sc = scoreAt(j, said);
+      if (!sc) continue;
+      const d = j - (cur - 1);                      // Abstand zur aktuellen Stelle
+      const need = d < 0 ? 3 : d <= 2 ? 1 : d <= 15 ? 2 : 3; // weite Sprünge brauchen mehr Belege
+      if (sc < need) continue;
+      if (sc > bestScore || (sc === bestScore && Math.abs(d) < bestDist)) { best = j; bestScore = sc; bestDist = Math.abs(d); }
+    }
+    if (best >= 0 && best + 1 !== cur) setCur(best + 1);
+  }
+
+  function markerTopPx() { return window.innerHeight * s.markerPos / 100; }
+  function posForWord(n) {
+    if (!words.length) return 0;
+    const el = words[Math.min(n, words.length - 1)].el;
+    const band = s.size * s.line * 1.1;
+    return Math.min(maxPos, Math.max(0, el.offsetTop - markerTopPx() - (band - el.offsetHeight) / 2));
+  }
+  function setCur(n, retarget = true) {
+    n = Math.max(0, Math.min(words.length, n));
+    for (let k = Math.min(n, cur); k < Math.max(n, cur); k++) words[k].el.classList.toggle("done", k < n);
+    cur = n;
+    if (retarget) targetPos = posForWord(n);
+    updateHud();
+  }
+  // Nach manuellem Scrollen: Wort an der Leselinie als aktuelle Stelle übernehmen
+  function syncCurToPos() {
+    const line = pos + markerTopPx();
+    let n = words.findIndex(w => w.el.offsetTop + w.el.offsetHeight > line);
+    setCur(n < 0 ? words.length : n, false);
+    targetPos = pos;
+  }
+
+  function startRecognition() {
+    rec = new SR();
+    rec.lang = s.lang; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.onstart = () => setMic("hört zu");
+    rec.onresult = e => {
+      let t = "";
+      for (let i = Math.max(0, e.results.length - 3); i < e.results.length; i++) t += " " + e.results[i][0].transcript;
+      follow(t);
+    };
+    rec.onerror = e => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") { pause(); toast("Mikrofon-Zugriff verweigert"); }
+      else if (e.error === "network") setMic("Netzwerkfehler");
+      else if (e.error !== "no-speech" && e.error !== "aborted") setMic("Fehler: " + e.error);
+    };
+    // Browser beenden die Erkennung nach Pausen selbst – dann neu starten
+    rec.onend = () => { if (playing && s.voice) setTimeout(() => { if (playing && rec) try { rec.start(); } catch {} }, 200); };
+    try { rec.start(); } catch { setMic("Start fehlgeschlagen"); }
+  }
+  function stopRecognition() {
+    if (!rec) return;
+    rec.onend = null; try { rec.abort(); } catch {}
+    rec = null; setMic("");
+  }
+  function setMic(t) { micState = t; updateHud(); }
 
   function escapeHtml(t) { return t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
@@ -241,7 +375,11 @@
     // Bei vertikaler Spiegelung liegt die Leselinie gespiegelt
     const top = s.mirrorV ? window.innerHeight - markerTop - lineH * 1.1 : markerTop;
     marker.style.top = top + "px";
-    if (prompter.classList.contains("show")) { measure(); render(); }
+    if (prompter.classList.contains("show")) {
+      measure();
+      if (s.voice) { targetPos = posForWord(cur); pos = targetPos; }
+      render();
+    }
     updateHud();
   }
 
@@ -266,15 +404,25 @@
   }
 
   function updateHud() {
-    $("hudPlay").textContent = playing ? "❚❚" : "▶";
+    $("hudPlay").textContent = playing ? "❚❚" : (s.voice ? "🎤" : "▶");
+    for (const id of ["hudSlower", "hudSpeed", "hudFaster"]) $(id).style.display = s.voice ? "none" : "";
+    $("hudMic").style.display = s.voice ? "" : "none";
+    $("hudMic").textContent = "🎤 " + (playing ? (micState || "startet …") : "aus");
+    $("hudMic").classList.toggle("on", playing);
     $("hudSpeed").textContent = `${s.speed} px/s`;
-    $("hudTime").textContent = "Rest " + fmt((maxPos - pos) / Math.max(1, s.speed));
+    $("hudTime").textContent = s.voice
+      ? `Wort ${Math.min(cur, words.length)} / ${words.length}`
+      : "Rest " + fmt((maxPos - pos) / Math.max(1, s.speed));
   }
 
   function tick(t) {
     if (!playing) return;
-    const dt = lastT ? (t - lastT) / 1000 : 0;
+    const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
     lastT = t;
+    if (s.voice) {               // weich zur erkannten Stelle gleiten
+      pos += (targetPos - pos) * Math.min(1, dt * 5);
+      render(); raf = requestAnimationFrame(tick); return;
+    }
     pos += s.speed * dt;
     if (pos >= maxPos) { pos = maxPos; render(); pause(); toast("Ende erreicht"); return; }
     render();
@@ -283,16 +431,22 @@
 
   function play() {
     if (playing) return;
-    if (pos >= maxPos) pos = 0;
-    playing = true; lastT = 0; raf = requestAnimationFrame(tick); updateHud();
+    if (s.voice) {
+      if (!SR) { toast("Spracherkennung wird von diesem Browser nicht unterstützt"); return; }
+      playing = true; micState = ""; targetPos = posForWord(cur); startRecognition();
+    } else {
+      if (pos >= maxPos) pos = 0;
+      playing = true;
+    }
+    lastT = 0; raf = requestAnimationFrame(tick); updateHud();
   }
   function pause() {
-    playing = false; cancelAnimationFrame(raf); clearCountdown(); updateHud();
+    playing = false; cancelAnimationFrame(raf); clearCountdown(); stopRecognition(); updateHud();
   }
   function clearCountdown() { clearInterval(cdTimer); cdTimer = 0; $("countdown").classList.remove("show"); }
   function toggle() {
     if (playing || cdTimer) { pause(); return; }
-    if (s.cd > 0 && pos === 0) {
+    if (s.cd > 0 && pos === 0 && !s.voice) {
       let n = s.cd; const cd = $("countdown");
       cd.textContent = n; cd.classList.add("show");
       cdTimer = setInterval(() => {
@@ -301,7 +455,11 @@
     } else play();
   }
 
-  function nudge(px) { pos = Math.min(maxPos, Math.max(0, pos + px)); render(); }
+  function nudge(px) {
+    pos = Math.min(maxPos, Math.max(0, pos + px));
+    if (s.voice) syncCurToPos();
+    render();
+  }
   function setSpeed(v) { s.speed = Math.min(400, Math.max(10, v)); saveSettings(); syncControls(); updateHud(); toast(`Tempo ${s.speed} px/s`); }
   function setSize(v) { s.size = Math.min(160, Math.max(24, v)); saveSettings(); syncControls(); applyStyle(); toast(`Schrift ${s.size} px`); }
 
@@ -315,13 +473,21 @@
   }
 
   function open() {
-    const paragraphs = text.value.trim().split(/\n\s*\n/);
-    content.innerHTML = paragraphs.length && paragraphs[0]
-      ? paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join("")
+    // Jedes Wort bekommt ein eigenes <span>, damit die Sprachsteuerung es ansteuern kann
+    words = [];
+    const paragraphs = text.value.trim().split(/\n\s*\n/).filter(p => p.trim());
+    content.innerHTML = paragraphs.length
+      ? paragraphs.map(p => "<p>" + p.split(/(\s+)/).map(tok => {
+          const n = norm(tok);
+          if (!n) return escapeHtml(tok);
+          words.push({ n });
+          return `<span class="w">${escapeHtml(tok)}</span>`;
+        }).join("") + "</p>").join("")
       : "<p>(Kein Text)</p>";
+    content.querySelectorAll(".w").forEach((el, i) => { words[i].el = el; });
     prompter.classList.add("show");
     document.body.style.overflow = "hidden";
-    pos = 0; playing = false;
+    pos = 0; targetPos = 0; cur = 0; playing = false;
     applyStyle(); measure(); render(); showUi();
   }
   function close() {
@@ -367,14 +533,14 @@
     const page = window.innerHeight * 0.6, step = s.size * s.line * 2;
     const handled = {
       " ": toggle,
-      "ArrowUp": () => setSpeed(s.speed + 10),
-      "ArrowDown": () => setSpeed(s.speed - 10),
+      "ArrowUp": () => s.voice ? nudge(-step / 2) : setSpeed(s.speed + 10),
+      "ArrowDown": () => s.voice ? nudge(step / 2) : setSpeed(s.speed - 10),
       "ArrowLeft": () => nudge(-step),
       "ArrowRight": () => nudge(step),
       "PageUp": () => nudge(-page),
       "PageDown": () => nudge(page),
-      "Home": () => { pos = 0; render(); },
-      "End": () => { pos = maxPos; render(); },
+      "Home": () => { pos = 0; if (s.voice) syncCurToPos(); render(); },
+      "End": () => { pos = maxPos; if (s.voice) syncCurToPos(); render(); },
       "+": () => setSize(s.size + 4), "=": () => setSize(s.size + 4),
       "-": () => setSize(s.size - 4),
       "m": () => { s.mirrorH = !s.mirrorH; saveSettings(); syncControls(); applyStyle(); toast(s.mirrorH ? "Gespiegelt" : "Normal"); },
