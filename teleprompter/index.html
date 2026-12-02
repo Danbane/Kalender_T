@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teleprompter</title>
+<title>Teleprompter BSS v1.5</title>
 <style>
   :root {
     --bg: #f4f4f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70;
@@ -81,7 +81,7 @@
 <body>
 
 <main id="editor">
-  <h1>Teleprompter</h1>
+  <h1>Teleprompter BSS <small style="font-size:13px;font-weight:400;color:var(--muted)">Version 1.5</small></h1>
   <p class="sub">Text eingeben, Einstellungen wählen, starten. Alles bleibt lokal in deinem Browser gespeichert.</p>
 
   <section class="card">
@@ -332,14 +332,35 @@
   function posForWord(n) {
     if (!words.length) return 0;
     const el = words[Math.min(n, words.length - 1)].el;
-    const band = s.size * s.line * 1.1;
-    return Math.min(maxPos, Math.max(0, el.offsetTop - markerTopPx() - (band - el.offsetHeight) / 2));
+    const lineH = s.size * s.line, band = lineH * 1.1;
+    // Anteil, wie weit das Wort in seiner Zeile steht (0 = Anfang, 1 = Ende) -> stufenloses Weiterrücken
+    const w = content.clientWidth || 1;
+    const frac = Math.min(1, Math.max(0, (el.offsetLeft - content.offsetLeft) / w));
+    return Math.min(maxPos, Math.max(0, el.offsetTop - markerTopPx() - (band - el.offsetHeight) / 2 + frac * lineH * 0.9));
+  }
+  // Sprechtempo schätzen (Pixel pro Sekunde), damit zwischen erkannten Wörtern gleichmäßig weitergerollt wird
+  let vel = 0, rate = 0, lastWordAt = 0, hist = [];
+  function resetFlow() { vel = 0; rate = 0; hist = []; lastWordAt = 0; }
+  function noteProgress() {
+    const now = performance.now();
+    lastWordAt = now;
+    hist.push({ t: now, p: targetPos });
+    while (hist.length > 2 && now - hist[0].t > 6000) hist.shift();
+    const span = (now - hist[0].t) / 1000;
+    if (span >= 0.8) {
+      const r = Math.max(0, (targetPos - hist[0].p) / span);
+      rate = rate ? rate * 0.6 + r * 0.4 : r;
+    }
   }
   function setCur(n, retarget = true) {
     n = Math.max(0, Math.min(words.length, n));
     for (let k = Math.min(n, cur); k < Math.max(n, cur); k++) words[k].el.classList.toggle("done", k < n);
+    const forward = n > cur;
     cur = n;
-    if (retarget) targetPos = posForWord(n);
+    if (retarget) {
+      targetPos = posForWord(n);
+      if (forward) noteProgress(); else { hist = []; rate = 0; }
+    }
     updateHud();
   }
   // Nach manuellem Scrollen: Wort an der Leselinie als aktuelle Stelle übernehmen
@@ -347,7 +368,7 @@
     const line = pos + markerTopPx();
     let n = words.findIndex(w => w.el.offsetTop + w.el.offsetHeight > line);
     setCur(n < 0 ? words.length : n, false);
-    targetPos = pos;
+    targetPos = pos; resetFlow();
   }
 
   function startRecognition() {
@@ -395,7 +416,7 @@
     marker.style.top = top + "px";
     if (prompter.classList.contains("show")) {
       measure();
-      if (s.voice) { targetPos = posForWord(cur); pos = targetPos; }
+      if (s.voice) { targetPos = posForWord(cur); pos = targetPos; vel = 0; }
       render();
     }
     updateHud();
@@ -440,8 +461,21 @@
     if (!playing) return;
     const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
     lastT = t;
-    if (s.voice) {               // weich zur erkannten Stelle gleiten
-      pos += (targetPos - pos) * Math.min(1, dt * 5);
+    if (s.voice) {               // ruhig im Sprechtempo mitlaufen, wie ein menschlicher Bediener
+      const lineH = s.size * s.line, err = targetPos - pos;
+      const pauseSec = lastWordAt ? (t - lastWordAt) / 1000 : 99;
+      let desired;
+      if (err < -1.5 * lineH || err > 3 * lineH) {
+        desired = err * 2;                         // großer Sprung (übersprungen / zurück): zügig hin
+      } else {
+        // Nach ~1,5 s Sprechpause sanft auslaufen lassen
+        const flow = pauseSec < 1.5 ? rate : rate * Math.max(0, 1 - (pauseSec - 1.5) / 1.5);
+        desired = flow + err * 0.8;                // Tempo halten + Abweichung langsam ausgleichen
+        if (-err > 0.6 * lineH) desired = Math.min(desired, 0); // nicht zu weit vorauslaufen
+        desired = Math.max(desired, 0);            // kein Zurückruckeln bei kleinen Abweichungen
+      }
+      vel += (desired - vel) * Math.min(1, dt * 2.5); // weich beschleunigen / bremsen
+      pos = Math.min(maxPos, Math.max(0, pos + vel * dt));
       render(); raf = requestAnimationFrame(tick); return;
     }
     pos += s.speed * dt;
@@ -454,7 +488,7 @@
     if (playing) return;
     if (s.voice) {
       if (!SR) { toast("Spracherkennung wird von diesem Browser nicht unterstützt"); return; }
-      playing = true; micState = ""; targetPos = posForWord(cur); startRecognition();
+      playing = true; micState = ""; targetPos = posForWord(cur); resetFlow(); startRecognition();
     } else {
       if (pos >= maxPos) pos = 0;
       playing = true;
