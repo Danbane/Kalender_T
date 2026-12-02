@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teleprompter BSS v1.6</title>
+<title>Teleprompter BSS v1.7</title>
 <style>
   :root {
     --bg: #f4f4f2; --panel: #ffffff; --text: #1d1d1f; --muted: #6b6b70;
@@ -81,7 +81,7 @@
 <body>
 
 <main id="editor">
-  <h1>Teleprompter BSS <small style="font-size:13px;font-weight:400;color:var(--muted)">Version 1.6</small></h1>
+  <h1>Teleprompter BSS <small style="font-size:13px;font-weight:400;color:var(--muted)">Version 1.7</small></h1>
   <p class="sub">Text eingeben, Einstellungen wählen, starten. Alles bleibt lokal in deinem Browser gespeichert.</p>
 
   <section class="card">
@@ -294,10 +294,8 @@
   listMics(false);
 
   function micConstraints() {
-    // Bei externer Quelle (Mischpult) keine Telefon-Filter, damit das Signal sauber bleibt
-    return s.micId
-      ? { audio: { deviceId: { exact: s.micId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } }
-      : { audio: true };
+    // Browser-Standardverarbeitung behalten (v. a. automatische Lautstärke) – damit funktioniert die Erkennung am besten
+    return s.micId ? { audio: { deviceId: { exact: s.micId } } } : { audio: true };
   }
 
   // Pegelanzeige zum Testen der Quelle
@@ -455,10 +453,11 @@
   function startRecognition() {
     rec = new SR();
     rec.lang = recLang(); rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
-    rec.onstart = () => setMic("hört zu");
+    rec.onstart = () => setMic(s.micId && !recTrack ? "hört zu (System)" : "hört zu");
     rec.onresult = e => {
       let t = "";
       for (let i = Math.max(0, e.results.length - 3); i < e.results.length; i++) t += " " + e.results[i][0].transcript;
+      trackOk = true;           // Erkennung liefert Ergebnisse -> gewählte Quelle funktioniert
       follow(t);
     };
     rec.onerror = e => {
@@ -479,7 +478,42 @@
     try {
       recStream = await md.getUserMedia(micConstraints());
       recTrack = recStream.getAudioTracks()[0] || null;
-    } catch { toast("Gewählte Audioquelle nicht verfügbar – nutze Standard-Mikrofon"); }
+      if (recTrack) startWatchdog();
+    } catch { toast("Gewählte Audioquelle nicht verfügbar – nutze Systemeinstellung"); }
+  }
+  // Wächter: Kommt auf der gewählten Quelle deutlich Ton an, aber die Erkennung liefert nichts,
+  // kann der Browser die Quelle nicht an die Spracherkennung geben -> auf Systemeinstellung umschalten.
+  let trackOk = false, wdCtx = null, wdTimer = 0;
+  function startWatchdog() {
+    trackOk = false;
+    try {
+      wdCtx = new (window.AudioContext || window.webkitAudioContext)(); wdCtx.resume?.();
+      const an = wdCtx.createAnalyser(); an.fftSize = 1024;
+      wdCtx.createMediaStreamSource(recStream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      let loud = 0;
+      wdTimer = setInterval(() => {
+        if (trackOk) { stopWatchdog(); return; }
+        an.getFloatTimeDomainData(buf);
+        let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v));
+        if (peak > 0.03) loud += 0.25;               // ca. -30 dB: da spricht jemand
+        if (loud >= 4) fallbackToDefault();          // ~4 s Sprache ohne Erkennung
+      }, 250);
+    } catch {}
+  }
+  function stopWatchdog() { clearInterval(wdTimer); wdTimer = 0; wdCtx?.close(); wdCtx = null; }
+  function fallbackToDefault() {
+    stopWatchdog();
+    if (!rec) return;
+    const r = rec; r.onend = null; try { r.abort(); } catch {}
+    recStream?.getTracks().forEach(t => t.stop()); recStream = null; recTrack = null;
+    toast("Browser kann diese Quelle nicht nutzen – nehme Systemeinstellung");
+    setMic("hört zu (System)");
+    setTimeout(() => {
+      if (!playing || rec !== r) return;
+      r.onend = () => { if (playing && s.voice) setTimeout(() => { if (playing && rec) beginListening(); }, 200); };
+      beginListening();
+    }, 300);
   }
   function beginListening() {
     try {
@@ -492,6 +526,7 @@
   }
   function stopRecognition() {
     if (rec) { rec.onend = null; try { rec.abort(); } catch {} rec = null; }
+    stopWatchdog();
     recStream?.getTracks().forEach(t => t.stop()); recStream = null; recTrack = null;
     setMic("");
   }
