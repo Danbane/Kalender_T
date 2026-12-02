@@ -144,6 +144,7 @@
       <div><kbd>Pos1</kbd> Zum Anfang</div>
       <div><kbd>M</kbd> Horizontal spiegeln</div>
       <div><kbd>F</kbd> Vollbild</div>
+      <div><kbd>S</kbd> Sprachsteuerung an / aus</div>
       <div><kbd>Esc</kbd> Zurück zum Editor</div>
       <div>Mausrad / Wischen: manuell scrollen</div>
       <div>Tippen / Klick: Start / Pause</div>
@@ -164,6 +165,7 @@
     <span class="stat" id="hudMic"></span>
     <button id="hudFaster" type="button">+</button>
     <span class="stat" id="hudTime"></span>
+    <button id="hudMode" type="button" title="Zwischen Sprachsteuerung und manuellem Scrollen wechseln (S)"></button>
     <button id="hudMirror" type="button">⇋</button>
     <button id="hudFull" type="button">⛶</button>
     <button id="hudExit" type="button">✕</button>
@@ -418,6 +420,7 @@
 
   function updateHud() {
     $("hudPlay").textContent = playing ? "❚❚" : (s.voice ? "🎤" : "▶");
+    $("hudMode").textContent = s.voice ? "Modus: Stimme" : "Modus: Manuell";
     for (const id of ["hudSlower", "hudSpeed", "hudFaster"]) $(id).style.display = s.voice ? "none" : "";
     $("hudMic").style.display = s.voice ? "" : "none";
     $("hudMic").textContent = "🎤 " + (playing ? (micState || "startet …") : "aus");
@@ -518,6 +521,17 @@
   $("hudPlay").onclick = e => { e.stopPropagation(); toggle(); };
   $("hudSlower").onclick = e => { e.stopPropagation(); setSpeed(s.speed - 10); };
   $("hudFaster").onclick = e => { e.stopPropagation(); setSpeed(s.speed + 10); };
+  function toggleVoice() {
+    if (!s.voice && !SR) { toast("Spracherkennung wird von diesem Browser nicht unterstützt"); return; }
+    const wasPlaying = playing || cdTimer;
+    pause();
+    s.voice = !s.voice; saveSettings(); syncControls();
+    if (s.voice) syncCurToPos();   // ab der aktuellen Stelle weiter mitlesen
+    updateHud();
+    toast(s.voice ? "Sprachsteuerung an" : "Manuelles Scrollen");
+    if (wasPlaying) toggle();
+  }
+  $("hudMode").onclick = e => { e.stopPropagation(); toggleVoice(); };
   $("hudMirror").onclick = e => { e.stopPropagation(); s.mirrorH = !s.mirrorH; saveSettings(); syncControls(); applyStyle(); };
   $("hudFull").onclick = e => { e.stopPropagation(); fullscreen(); };
   $("hudExit").onclick = e => { e.stopPropagation(); close(); };
@@ -558,6 +572,7 @@
       "-": () => setSize(s.size - 4),
       "m": () => { s.mirrorH = !s.mirrorH; saveSettings(); syncControls(); applyStyle(); toast(s.mirrorH ? "Gespiegelt" : "Normal"); },
       "f": fullscreen,
+      "s": toggleVoice,
       "Escape": () => { if (!document.fullscreenElement) close(); }
     }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (handled) { e.preventDefault(); handled(); }
