@@ -145,6 +145,8 @@
       <div><kbd>M</kbd> Horizontal spiegeln</div>
       <div><kbd>F</kbd> Vollbild</div>
       <div><kbd>S</kbd> Sprachsteuerung an / aus</div>
+      <div><kbd>L</kbd> Gelbe Leselinie ein / aus</div>
+      <div>Klick aufs 🎤 in der Leiste: Zuhören starten / stoppen</div>
       <div><kbd>Esc</kbd> Zurück zum Editor</div>
       <div>Mausrad / Wischen: manuell scrollen</div>
       <div>Tippen / Klick: Start / Pause</div>
@@ -162,10 +164,11 @@
     <button id="hudPlay" type="button">▶</button>
     <button id="hudSlower" type="button">−</button>
     <span class="stat" id="hudSpeed"></span>
-    <span class="stat" id="hudMic"></span>
+    <button class="stat" id="hudMic" type="button" title="Mikrofon an / aus (Leertaste)"></button>
     <button id="hudFaster" type="button">+</button>
     <span class="stat" id="hudTime"></span>
     <button id="hudMode" type="button" title="Zwischen Sprachsteuerung und manuellem Scrollen wechseln (S)"></button>
+    <button id="hudMarker" type="button" title="Gelbe Leselinie ein / aus (L)"></button>
     <button id="hudMirror" type="button">⇋</button>
     <button id="hudFull" type="button">⛶</button>
     <button id="hudExit" type="button">✕</button>
@@ -419,8 +422,10 @@
   }
 
   function updateHud() {
-    $("hudPlay").textContent = playing ? "❚❚" : (s.voice ? "🎤" : "▶");
+    $("hudPlay").textContent = playing ? "❚❚" : "▶";
+    $("hudPlay").style.display = s.voice ? "none" : "";   // im Sprachmodus übernimmt der 🎤-Knopf
     $("hudMode").textContent = s.voice ? "Modus: Stimme" : "Modus: Manuell";
+    $("hudMarker").textContent = s.showMarker ? "Leselinie: an" : "Leselinie: aus";
     for (const id of ["hudSlower", "hudSpeed", "hudFaster"]) $(id).style.display = s.voice ? "none" : "";
     $("hudMic").style.display = s.voice ? "" : "none";
     $("hudMic").textContent = "🎤 " + (playing ? (micState || "startet …") : "aus");
@@ -532,6 +537,12 @@
     if (wasPlaying) toggle();
   }
   $("hudMode").onclick = e => { e.stopPropagation(); toggleVoice(); };
+  $("hudMic").onclick = e => { e.stopPropagation(); toggle(); showUi(); };
+  function toggleMarker() {
+    s.showMarker = !s.showMarker; saveSettings(); syncControls(); applyStyle();
+    toast(s.showMarker ? "Leselinie an" : "Leselinie aus");
+  }
+  $("hudMarker").onclick = e => { e.stopPropagation(); toggleMarker(); };
   $("hudMirror").onclick = e => { e.stopPropagation(); s.mirrorH = !s.mirrorH; saveSettings(); syncControls(); applyStyle(); };
   $("hudFull").onclick = e => { e.stopPropagation(); fullscreen(); };
   $("hudExit").onclick = e => { e.stopPropagation(); close(); };
@@ -573,6 +584,7 @@
       "m": () => { s.mirrorH = !s.mirrorH; saveSettings(); syncControls(); applyStyle(); toast(s.mirrorH ? "Gespiegelt" : "Normal"); },
       "f": fullscreen,
       "s": toggleVoice,
+      "l": toggleMarker,
       "Escape": () => { if (!document.fullscreenElement) close(); }
     }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (handled) { e.preventDefault(); handled(); }
